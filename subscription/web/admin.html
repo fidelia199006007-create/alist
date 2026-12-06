@@ -603,6 +603,13 @@ const VersionPage={
 
 const SettingsPage={
   template:`<div class="page">
+    <a-card title="下载首页" style="margin-bottom:16px">
+      <div class="toolbar">
+        <a-switch :checked="homeEnabled" :loading="savingHomeEnabled" @change="setHomeEnabled"/>
+        <a-tag :color="homeEnabled?'green':'default'">{{homeEnabled?'已开启':'已关闭'}}</a-tag>
+        <span style="color:rgba(0,0,0,.55)">关闭后网站根路径返回 404；APP 更新和 APK 直链不受影响</span>
+      </div>
+    </a-card>
     <a-card title="网站底部信息" style="margin-bottom:16px">
       <p style="color:rgba(0,0,0,.55)">下载首页底部显示这些信息；留空则自动隐藏对应项</p>
       <div class="toolbar">
@@ -665,9 +672,11 @@ const SettingsPage={
     const delCode=ref(''),adminCode=ref('');
     const startupContact=reactive({qq:'',tg:'',wechat:''});
     const siteInfo=reactive({copyright:'',icp_number:'',icp_url:'',police_number:'',police_url:''});
+    const homeEnabled=ref(true),savingHomeEnabled=ref(false);
     const totpEnabled=ref(false),totpSecret=ref(''),otpauth=ref(''),totpSetupCode=ref('');
     const qrBox=ref(null);
-    async function load(){try{const d=await api('/admin/settings');delSet.value=d.delete_password_set;totpEnabled.value=!!d.totp_enabled;startupContact.qq=d.startup_contact_qq||'';startupContact.tg=d.startup_contact_tg||'';startupContact.wechat=d.startup_contact_wechat||'';siteInfo.copyright=d.site_copyright||'';siteInfo.icp_number=d.site_icp_number||'';siteInfo.icp_url=d.site_icp_url||'';siteInfo.police_number=d.site_police_number||'';siteInfo.police_url=d.site_police_url||'';}catch(e){message.error(e.message);}}
+    async function load(){try{const d=await api('/admin/settings');delSet.value=d.delete_password_set;totpEnabled.value=!!d.totp_enabled;homeEnabled.value=d.home_enabled!==false;startupContact.qq=d.startup_contact_qq||'';startupContact.tg=d.startup_contact_tg||'';startupContact.wechat=d.startup_contact_wechat||'';siteInfo.copyright=d.site_copyright||'';siteInfo.icp_number=d.site_icp_number||'';siteInfo.icp_url=d.site_icp_url||'';siteInfo.police_number=d.site_police_number||'';siteInfo.police_url=d.site_police_url||'';}catch(e){message.error(e.message);}}
+    async function setHomeEnabled(checked){savingHomeEnabled.value=true;try{await api('/admin/settings/home-enabled','POST',{enabled:checked});homeEnabled.value=checked;message.success(checked?'下载首页已开启':'下载首页已关闭');}catch(e){message.error(e.message);}finally{savingHomeEnabled.value=false;}}
     async function saveSiteInfo(){try{await api('/admin/settings/site-info','POST',siteInfo);message.success('网站底部信息已保存');}catch(e){message.error(e.message);}}
     async function saveStartupContact(){try{await api('/admin/settings/startup-contact','POST',startupContact);message.success('联系方式已保存');}catch(e){message.error(e.message);}}
     async function setupTotp(){try{const d=await api('/admin/settings/totp/setup','POST',{});totpSecret.value=d.secret;otpauth.value=d.otpauth;totpSetupCode.value='';await nextTick();if(qrBox.value){qrBox.value.innerHTML='';if(window.QRCode)new QRCode(qrBox.value,{text:d.otpauth,width:164,height:164});}}catch(e){message.error(e.message);}}
@@ -675,7 +684,7 @@ const SettingsPage={
     async function saveDelPwd(){if(!delPwd.value)return message.error('请输入删除密码');if(delPwd.value!==delPwd2.value)return message.error('两次输入不一致');if(delSet.value&&!delCode.value)return message.error('修改删除密码需要谷歌验证码');try{await api('/admin/settings/delete-password','POST',{password:delPwd.value,code:delCode.value});message.success('已保存');delPwd.value=delPwd2.value=delCode.value='';load();}catch(e){message.error(e.message);}}
     async function savePwd(){if(!oldPwd.value||!newPwd.value)return message.error('请输入旧密码和新密码');if(!adminCode.value)return message.error('请输入谷歌验证码');try{await api('/admin/settings/admin-password','POST',{old_password:oldPwd.value,new_password:newPwd.value,code:adminCode.value});message.success('密码已修改，请重新登录');setTimeout(()=>{localStorage.removeItem('sub_admin_token');location.reload();},1200);}catch(e){message.error(e.message);}}
     onMounted(load);
-    return{delPwd,delPwd2,oldPwd,newPwd,delSet,delCode,adminCode,startupContact,siteInfo,totpEnabled,totpSecret,otpauth,totpSetupCode,qrBox,saveSiteInfo,saveStartupContact,setupTotp,enableTotp,saveDelPwd,savePwd};
+    return{delPwd,delPwd2,oldPwd,newPwd,delSet,delCode,adminCode,startupContact,siteInfo,homeEnabled,savingHomeEnabled,totpEnabled,totpSecret,otpauth,totpSetupCode,qrBox,setHomeEnabled,saveSiteInfo,saveStartupContact,setupTotp,enableTotp,saveDelPwd,savePwd};
   }
 };
 

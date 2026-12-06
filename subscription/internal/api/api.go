@@ -95,6 +95,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML, homeHTML string, asse
 	mux.HandleFunc("POST /admin/settings/contact", a.admin(a.handleSetContacts))
 	mux.HandleFunc("POST /admin/settings/startup-contact", a.admin(a.handleSetStartupContacts))
 	mux.HandleFunc("POST /admin/settings/site-info", a.admin(a.handleSetSiteInfo))
+	mux.HandleFunc("POST /admin/settings/home-enabled", a.admin(a.handleSetHomeEnabled))
 	mux.HandleFunc("GET /admin/settings/totp", a.admin(a.handleGetTOTPStatus))
 	mux.HandleFunc("POST /admin/settings/totp/setup", a.admin(a.handleTOTPSetup))
 	mux.HandleFunc("POST /admin/settings/totp/enable", a.admin(a.handleTOTPEnable))
@@ -130,6 +131,11 @@ func (a *api) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) handleHomePage(w http.ResponseWriter, r *http.Request) {
+	enabled, _ := a.store.GetSetting("site_home_enabled")
+	if enabled == "0" {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -983,6 +989,7 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	icpURL, _ := a.store.GetSetting("site_icp_url")
 	policeNumber, _ := a.store.GetSetting("site_police_number")
 	policeURL, _ := a.store.GetSetting("site_police_url")
+	homeEnabled, _ := a.store.GetSetting("site_home_enabled")
 	totpEnabled, _ := a.store.GetSetting("totp_enabled")
 	if sqq == "" {
 		sqq = qq
@@ -1007,6 +1014,7 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"site_icp_url":           icpURL,
 		"site_police_number":     policeNumber,
 		"site_police_url":        policeURL,
+		"home_enabled":           homeEnabled != "0",
 		"totp_enabled":           totpEnabled == "1",
 	})
 }
@@ -1085,6 +1093,25 @@ func (a *api) handleSetSiteInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *api) handleSetHomeEnabled(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	value := "0"
+	if req.Enabled {
+		value = "1"
+	}
+	if err := a.store.SetSetting("site_home_enabled", value); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 
 func (a *api) requireTOTP(w http.ResponseWriter, code string) bool {

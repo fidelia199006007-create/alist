@@ -719,7 +719,7 @@ const Root={
     return{logged,collapsed,active,loginLoading,loginForm,totpRequired,titles,currentPage,doLogin,logout,onMenu};
   },
   template:`<div v-if="!logged" class="login-wrap">
-      <a-card class="login-card" title="IPTV 管理后台" :bordered="false">
+      <a-card class="login-card" :bordered="false">
         <a-form :model="loginForm" @finish="doLogin">
           <a-form-item name="username" :rules="[{required:true,message:'请输入账号'}]"><a-input v-model:value="loginForm.username" placeholder="账号" size="large"/></a-form-item>
           <a-form-item name="password" :rules="[{required:true,message:'请输入密码'}]"><a-input-password v-model:value="loginForm.password" placeholder="密码" size="large" @pressEnter="doLogin"/></a-form-item>

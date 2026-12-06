@@ -17,6 +17,9 @@ import (
 //go:embed web/admin.html
 var adminHTML string
 
+//go:embed web/index.html
+var homeHTML string
+
 //go:embed web/assets
 var assetsFS embed.FS
 
@@ -122,7 +125,7 @@ func main() {
 	}
 
 	uploadDir := envDefault("SUB_UPLOAD_DIR", filepath.Join(filepath.Dir(*dbPath), "app"))
-	handler := api.New(st, *adminUser, *adminPass, adminHTML, assetsFS, uploadDir)
+	handler := api.New(st, *adminUser, *adminPass, adminHTML, homeHTML, assetsFS, uploadDir)
 	log.Printf("subscription server listening on %s", *addr)
 	if err := http.ListenAndServe(*addr, handler); err != nil {
 		log.Fatal(err)

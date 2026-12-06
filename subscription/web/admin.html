@@ -573,6 +573,19 @@ const VersionPage={
 
 const SettingsPage={
   template:`<div class="page">
+    <a-card title="网站底部信息" style="margin-bottom:16px">
+      <p style="color:rgba(0,0,0,.55)">下载首页底部显示这些信息；留空则自动隐藏对应项</p>
+      <div class="toolbar">
+        <a-input v-model:value="siteInfo.copyright" placeholder="版权文案，例如 © 2026 IPTV" style="width:280px"/>
+        <a-input v-model:value="siteInfo.icp_number" placeholder="ICP备案号" style="width:220px"/>
+        <a-input v-model:value="siteInfo.icp_url" placeholder="ICP备案链接" style="width:280px"/>
+      </div>
+      <div class="toolbar" style="margin-top:12px">
+        <a-input v-model:value="siteInfo.police_number" placeholder="公安备案号" style="width:240px"/>
+        <a-input v-model:value="siteInfo.police_url" placeholder="公安备案链接" style="width:280px"/>
+        <a-button type="primary" @click="saveSiteInfo">保存网站信息</a-button>
+      </div>
+    </a-card>
     <a-card title="联系方式" style="margin-bottom:16px">
       <p style="color:rgba(0,0,0,.55)">激活、设置、封禁和免费会员直播提示统一显示这些联系方式；留空则不显示对应项</p>
       <div class="toolbar">
@@ -621,16 +634,18 @@ const SettingsPage={
     const delPwd=ref(''),delPwd2=ref(''),oldPwd=ref(''),newPwd=ref(''),delSet=ref(false);
     const delCode=ref(''),adminCode=ref('');
     const startupContact=reactive({qq:'',tg:'',wechat:''});
+    const siteInfo=reactive({copyright:'',icp_number:'',icp_url:'',police_number:'',police_url:''});
     const totpEnabled=ref(false),totpSecret=ref(''),otpauth=ref(''),totpSetupCode=ref('');
     const qrBox=ref(null);
-    async function load(){try{const d=await api('/admin/settings');delSet.value=d.delete_password_set;totpEnabled.value=!!d.totp_enabled;startupContact.qq=d.startup_contact_qq||'';startupContact.tg=d.startup_contact_tg||'';startupContact.wechat=d.startup_contact_wechat||'';}catch(e){message.error(e.message);}}
+    async function load(){try{const d=await api('/admin/settings');delSet.value=d.delete_password_set;totpEnabled.value=!!d.totp_enabled;startupContact.qq=d.startup_contact_qq||'';startupContact.tg=d.startup_contact_tg||'';startupContact.wechat=d.startup_contact_wechat||'';siteInfo.copyright=d.site_copyright||'';siteInfo.icp_number=d.site_icp_number||'';siteInfo.icp_url=d.site_icp_url||'';siteInfo.police_number=d.site_police_number||'';siteInfo.police_url=d.site_police_url||'';}catch(e){message.error(e.message);}}
+    async function saveSiteInfo(){try{await api('/admin/settings/site-info','POST',siteInfo);message.success('网站底部信息已保存');}catch(e){message.error(e.message);}}
     async function saveStartupContact(){try{await api('/admin/settings/startup-contact','POST',startupContact);message.success('联系方式已保存');}catch(e){message.error(e.message);}}
     async function setupTotp(){try{const d=await api('/admin/settings/totp/setup','POST',{});totpSecret.value=d.secret;otpauth.value=d.otpauth;totpSetupCode.value='';await nextTick();if(qrBox.value){qrBox.value.innerHTML='';if(window.QRCode)new QRCode(qrBox.value,{text:d.otpauth,width:164,height:164});}}catch(e){message.error(e.message);}}
     async function enableTotp(){if(!totpSetupCode.value)return message.error('请输入谷歌验证码');try{await api('/admin/settings/totp/enable','POST',{code:totpSetupCode.value});message.success('谷歌验证器已启用');totpEnabled.value=true;otpauth.value='';totpSecret.value='';}catch(e){message.error(e.message);}}
     async function saveDelPwd(){if(!delPwd.value)return message.error('请输入删除密码');if(delPwd.value!==delPwd2.value)return message.error('两次输入不一致');if(delSet.value&&!delCode.value)return message.error('修改删除密码需要谷歌验证码');try{await api('/admin/settings/delete-password','POST',{password:delPwd.value,code:delCode.value});message.success('已保存');delPwd.value=delPwd2.value=delCode.value='';load();}catch(e){message.error(e.message);}}
     async function savePwd(){if(!oldPwd.value||!newPwd.value)return message.error('请输入旧密码和新密码');if(!adminCode.value)return message.error('请输入谷歌验证码');try{await api('/admin/settings/admin-password','POST',{old_password:oldPwd.value,new_password:newPwd.value,code:adminCode.value});message.success('密码已修改，请重新登录');setTimeout(()=>{localStorage.removeItem('sub_admin_token');location.reload();},1200);}catch(e){message.error(e.message);}}
     onMounted(load);
-    return{delPwd,delPwd2,oldPwd,newPwd,delSet,delCode,adminCode,startupContact,totpEnabled,totpSecret,otpauth,totpSetupCode,qrBox,saveStartupContact,setupTotp,enableTotp,saveDelPwd,savePwd};
+    return{delPwd,delPwd2,oldPwd,newPwd,delSet,delCode,adminCode,startupContact,siteInfo,totpEnabled,totpSecret,otpauth,totpSetupCode,qrBox,saveSiteInfo,saveStartupContact,setupTotp,enableTotp,saveDelPwd,savePwd};
   }
 };
 

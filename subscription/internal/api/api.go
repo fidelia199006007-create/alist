@@ -28,17 +28,19 @@ type api struct {
 	adminUser string
 	adminPass string
 	adminHTML string
+	homeHTML  string
 	uploadDir string
 	mu        sync.Mutex
 	sessions  map[string]int64
 }
 
-func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed.FS, uploadDir string) http.Handler {
+func New(st *store.Store, adminUser, adminPass, adminHTML, homeHTML string, assetsFS embed.FS, uploadDir string) http.Handler {
 	a := &api{
 		store:     st,
 		adminUser: adminUser,
 		adminPass: adminPass,
 		adminHTML: adminHTML,
+		homeHTML:  homeHTML,
 		uploadDir: uploadDir,
 		sessions:  make(map[string]int64),
 	}
@@ -48,6 +50,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("POST /api/v1/activate", a.handleActivate)
 	mux.HandleFunc("POST /api/v1/change-phone", a.handleChangePhone)
 	mux.HandleFunc("GET /api/v1/startup-contact", a.handleStartupContact)
+	mux.HandleFunc("GET /api/v1/site-info", a.handleSiteInfo)
 	mux.HandleFunc("GET /api/v1/info", a.handleInfo)
 	mux.HandleFunc("POST /api/v1/admin/login", a.handleAdminLogin)
 	mux.HandleFunc("GET /api/v1/admin/login-config", a.handleAdminLoginConfig)
@@ -60,6 +63,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("GET /live-images/{name}", a.handleLiveImage)
 
 	// web admin
+	mux.HandleFunc("GET /{$}", a.handleHomePage)
 	mux.HandleFunc("GET /admin", a.handleAdminPage)
 
 	assets, err := fs.Sub(assetsFS, "web/assets")
@@ -90,6 +94,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("POST /admin/settings/admin-password", a.admin(a.handleSetAdminPassword))
 	mux.HandleFunc("POST /admin/settings/contact", a.admin(a.handleSetContacts))
 	mux.HandleFunc("POST /admin/settings/startup-contact", a.admin(a.handleSetStartupContacts))
+	mux.HandleFunc("POST /admin/settings/site-info", a.admin(a.handleSetSiteInfo))
 	mux.HandleFunc("GET /admin/settings/totp", a.admin(a.handleGetTOTPStatus))
 	mux.HandleFunc("POST /admin/settings/totp/setup", a.admin(a.handleTOTPSetup))
 	mux.HandleFunc("POST /admin/settings/totp/enable", a.admin(a.handleTOTPEnable))
@@ -120,6 +125,13 @@ func (a *api) handleAdminPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(a.adminHTML))
+}
+
+func (a *api) handleHomePage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(a.homeHTML))
 }
 
 func (a *api) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +322,21 @@ func (a *api) handleStartupContact(w http.ResponseWriter, r *http.Request) {
 		"qq":     qq,
 		"tg":     tg,
 		"wechat": wechat,
+	})
+}
+
+func (a *api) handleSiteInfo(w http.ResponseWriter, r *http.Request) {
+	copyright, _ := a.store.GetSetting("site_copyright")
+	icpNumber, _ := a.store.GetSetting("site_icp_number")
+	icpURL, _ := a.store.GetSetting("site_icp_url")
+	policeNumber, _ := a.store.GetSetting("site_police_number")
+	policeURL, _ := a.store.GetSetting("site_police_url")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"copyright":     copyright,
+		"icp_number":    icpNumber,
+		"icp_url":       icpURL,
+		"police_number": policeNumber,
+		"police_url":    policeURL,
 	})
 }
 
@@ -942,6 +969,11 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	sqq, _ := a.store.GetSetting("startup_contact_qq")
 	stg, _ := a.store.GetSetting("startup_contact_tg")
 	swechat, _ := a.store.GetSetting("startup_contact_wechat")
+	copyright, _ := a.store.GetSetting("site_copyright")
+	icpNumber, _ := a.store.GetSetting("site_icp_number")
+	icpURL, _ := a.store.GetSetting("site_icp_url")
+	policeNumber, _ := a.store.GetSetting("site_police_number")
+	policeURL, _ := a.store.GetSetting("site_police_url")
 	totpEnabled, _ := a.store.GetSetting("totp_enabled")
 	if sqq == "" {
 		sqq = qq
@@ -961,6 +993,11 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"startup_contact_qq":     sqq,
 		"startup_contact_tg":     stg,
 		"startup_contact_wechat": swechat,
+		"site_copyright":         copyright,
+		"site_icp_number":        icpNumber,
+		"site_icp_url":           icpURL,
+		"site_police_number":     policeNumber,
+		"site_police_url":        policeURL,
 		"totp_enabled":           totpEnabled == "1",
 	})
 }
@@ -1005,6 +1042,33 @@ func (a *api) handleSetStartupContacts(w http.ResponseWriter, r *http.Request) {
 		"contact_qq":             strings.TrimSpace(req.QQ),
 		"contact_tg":             strings.TrimSpace(req.TG),
 		"contact_wechat":         strings.TrimSpace(req.WeChat),
+	} {
+		if err := a.store.SetSetting(key, value); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *api) handleSetSiteInfo(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Copyright    string `json:"copyright"`
+		ICPNumber    string `json:"icp_number"`
+		ICPURL       string `json:"icp_url"`
+		PoliceNumber string `json:"police_number"`
+		PoliceURL    string `json:"police_url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	for key, value := range map[string]string{
+		"site_copyright":     strings.TrimSpace(req.Copyright),
+		"site_icp_number":    strings.TrimSpace(req.ICPNumber),
+		"site_icp_url":       strings.TrimSpace(req.ICPURL),
+		"site_police_number": strings.TrimSpace(req.PoliceNumber),
+		"site_police_url":    strings.TrimSpace(req.PoliceURL),
 	} {
 		if err := a.store.SetSetting(key, value); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())

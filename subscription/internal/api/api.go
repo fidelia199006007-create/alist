@@ -103,9 +103,11 @@ func New(st *store.Store, adminUser, adminPass, adminHTML, homeHTML string, asse
 	mux.HandleFunc("GET /admin/sites", a.admin(a.handleListSites))
 	mux.HandleFunc("GET /admin/videos", a.admin(a.handleListVideos))
 	mux.HandleFunc("POST /admin/videos", a.admin(a.handleCreateVideo))
+	mux.HandleFunc("POST /admin/videos/{id}/enabled", a.admin(a.handleSetVideoEnabled))
 	mux.HandleFunc("DELETE /admin/videos/{id}", a.admin(a.handleDeleteVideo))
 	mux.HandleFunc("GET /admin/categories", a.admin(a.handleListCategories))
 	mux.HandleFunc("POST /admin/categories", a.admin(a.handleCreateCategory))
+	mux.HandleFunc("POST /admin/categories/{id}/enabled", a.admin(a.handleSetCategoryEnabled))
 	mux.HandleFunc("DELETE /admin/categories/{id}", a.admin(a.handleDeleteCategory))
 	mux.HandleFunc("GET /admin/lives", a.admin(a.handleListLiveSources))
 	mux.HandleFunc("POST /admin/lives", a.admin(a.handleCreateLiveSource))
@@ -525,12 +527,19 @@ func (a *api) handleCmsVod(w http.ResponseWriter, r *http.Request) {
 	cats, _ := a.store.ListCategories()
 	hasCats := len(cats) > 0
 	allowedCategory := make(map[string]bool)
+	disabledCategory := make(map[string]bool)
 	for _, c := range cats {
 		if c.Enabled && c.Access != "member" {
 			allowedCategory[c.Name] = true
 		}
+		if !c.Enabled {
+			disabledCategory[c.Name] = true
+		}
 	}
 	allowVideo := func(v store.Video) bool {
+		if !v.Enabled || disabledCategory[v.Category] {
+			return false
+		}
 		return !restrict || !hasCats || allowedCategory[v.Category]
 	}
 
@@ -549,7 +558,7 @@ func (a *api) handleCmsVod(w http.ResponseWriter, r *http.Request) {
 		}
 		var matched []store.Video
 		for _, v := range all {
-			if v.Enabled && idSet[v.ID] && allowVideo(v) {
+			if idSet[v.ID] && allowVideo(v) {
 				matched = append(matched, v)
 			}
 		}
@@ -584,7 +593,7 @@ func (a *api) handleCmsVod(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if restrict {
+	if len(videos) > 0 {
 		filtered := make([]store.Video, 0, len(videos))
 		for _, v := range videos {
 			if allowVideo(v) {
@@ -642,7 +651,7 @@ func (a *api) handlePlay(w http.ResponseWriter, r *http.Request) {
 	id = strings.TrimSuffix(id, ".m3u8")
 	id = strings.TrimSuffix(id, ".ts")
 	v, err := a.store.GetVideoByID(id)
-	if err != nil || v == nil || v.FilePath == "" {
+	if err != nil || v == nil || !v.Enabled || v.FilePath == "" {
 		writeError(w, http.StatusNotFound, "视频不存在")
 		return
 	}
@@ -1339,6 +1348,22 @@ func (a *api) handleDeleteVideo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (a *api) handleSetVideoEnabled(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if err := a.store.SetVideoEnabled(id, req.Enabled); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
+}
+
 func (a *api) handleListCategories(w http.ResponseWriter, r *http.Request) {
 	categories, err := a.store.ListCategories()
 	if err != nil {
@@ -1375,6 +1400,22 @@ func (a *api) handleDeleteCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *api) handleSetCategoryEnabled(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if err := a.store.SetCategoryEnabled(id, req.Enabled); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 
 func (a *api) handleListLiveSources(w http.ResponseWriter, r *http.Request) {

@@ -1453,6 +1453,22 @@ func (s *Store) DeleteVideo(id string) error {
 	return nil
 }
 
+func (s *Store) SetVideoEnabled(id string, enabled bool) error {
+	value := 0
+	if enabled {
+		value = 1
+	}
+	res, err := s.db.Exec(`UPDATE videos SET enabled=? WHERE id=?`, value, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("视频不存在: %s", id)
+	}
+	return nil
+}
+
 // ---------- categories ----------
 
 func (s *Store) CreateCategory(c Category) error {
@@ -1511,6 +1527,22 @@ func (s *Store) ListEnabledCategoryNames(freeOnly bool) ([]string, error) {
 
 func (s *Store) DeleteCategory(id string) error {
 	res, err := s.db.Exec(`DELETE FROM categories WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("分类不存在: %s", id)
+	}
+	return nil
+}
+
+func (s *Store) SetCategoryEnabled(id string, enabled bool) error {
+	value := 0
+	if enabled {
+		value = 1
+	}
+	res, err := s.db.Exec(`UPDATE categories SET enabled=? WHERE id=?`, value, id)
 	if err != nil {
 		return err
 	}

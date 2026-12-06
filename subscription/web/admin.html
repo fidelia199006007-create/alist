@@ -365,7 +365,7 @@ const SitesPage={
 
 const VideosPage={
   template:`<div class="page">
-    <a-card title="新增 / 更新视频" style="margin-bottom:16px">
+    <a-card title="新增视频" style="margin-bottom:16px">
       <a-form layout="inline" :model="form" style="row-gap:12px">
         <a-form-item label="ID"><a-input v-model:value="form.id" placeholder="video1" style="width:130px"/></a-form-item>
         <a-form-item label="标题"><a-input v-model:value="form.title" placeholder="视频标题" style="width:160px"/></a-form-item>
@@ -382,23 +382,51 @@ const VideosPage={
     <a-card title="视频列表">
       <a-table :dataSource="videos" :columns="cols" rowKey="id" size="middle">
         <template #bodyCell="{column,record}">
-          <template v-if="column.key==='action'"><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
+          <template v-if="column.key==='action'"><a-switch :checked="record.enabled" :loading="togglingId===record.id" size="small" style="margin-right:12px" @change="checked=>toggleEnabled(record,checked)"/><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
           <template v-if="column.dataIndex==='enabled'"><a-tag :color="record.enabled?'green':'default'">{{record.enabled?'启用':'停用'}}</a-tag></template>
         </template>
       </a-table>
     </a-card>
+    <a-modal v-model:open="editVisible" title="编辑视频" :confirm-loading="editSaving" width="760px" @ok="saveEdit">
+      <a-form layout="vertical" :model="editForm">
+        <a-form-item label="ID"><a-input v-model:value="editForm.id" disabled/></a-form-item>
+        <a-form-item label="标题"><a-input v-model:value="editForm.title"/></a-form-item>
+        <a-form-item label="分类"><a-select v-model:value="editForm.category" style="width:100%"><a-select-option v-for="c in categories" :key="c.name" :value="c.name">{{c.name}}</a-select-option></a-select></a-form-item>
+        <a-form-item label="分组"><a-input v-model:value="editForm.group"/></a-form-item>
+        <a-form-item label="封面地址"><a-input v-model:value="editForm.cover"/></a-form-item>
+        <a-form-item label="封面图片">
+          <a-space wrap>
+            <a-upload :before-upload="pickEditImage" accept="image/*" :show-upload-list="false"><a-button :loading="uploadingImage">上传图片</a-button></a-upload>
+            <a-select v-model:value="editForm.cover" :loading="loadingImages" allow-clear show-search option-filter-prop="label" style="width:320px" placeholder="选择历史图片" @focus="loadImages"><a-select-option v-for="img in images" :key="img.url" :value="img.url" :label="imageLabel(img)"><img :src="img.url" style="width:32px;height:22px;object-fit:cover;border-radius:3px;margin-right:8px;vertical-align:middle"/>{{imageLabel(img)}}</a-select-option></a-select>
+          </a-space>
+        </a-form-item>
+        <a-form-item label="播放地址"><a-textarea v-model:value="editForm.play_url" :rows="3" placeholder="第1集$__HOST__/play/video1.mp4（多集用 # 分隔）"/></a-form-item>
+        <a-form-item label="文件直链"><a-input v-model:value="editForm.file_path"/></a-form-item>
+        <a-form-item label="备注"><a-input v-model:value="editForm.remark"/></a-form-item>
+        <a-form-item label="启用"><a-switch v-model:checked="editForm.enabled"/></a-form-item>
+      </a-form>
+      <div v-if="editForm.cover" style="margin-top:4px"><img :src="editForm.cover" style="width:160px;height:100px;object-fit:cover;border-radius:6px;border:1px solid #eee"/></div>
+    </a-modal>
   </div>`,
   setup(){
     const videos=ref([]),categories=ref([]);
     const form=reactive({id:'',title:'',category:'',group:'basic',cover:'',play_url:'',file_path:'',remark:'',enabled:true});
+    const editForm=reactive({id:'',title:'',category:'',group:'basic',cover:'',play_url:'',file_path:'',remark:'',enabled:true});
+    const images=ref([]),loadingImages=ref(false),uploadingImage=ref(false),togglingId=ref(''),editVisible=ref(false),editSaving=ref(false);
     const cols=[{title:'ID',dataIndex:'id'},{title:'标题',dataIndex:'title'},{title:'分类',dataIndex:'category'},{title:'状态',dataIndex:'enabled'},{title:'操作',key:'action'}];
     async function load(){try{const d=await api('/admin/videos');videos.value=d.videos;}catch(e){message.error(e.message);}}
     async function loadCats(){try{const d=await api('/admin/categories');categories.value=(d.categories||[]).filter(c=>c.enabled);}catch(e){}}
+    async function loadImages(){loadingImages.value=true;try{const d=await api('/admin/lives/images');images.value=d.images||[];}catch(e){message.error(e.message);}finally{loadingImages.value=false;}}
+    async function uploadImage(file,target){uploadingImage.value=true;const fd=new FormData();fd.append('file',file);try{const res=await fetch('/admin/lives/upload-image',{method:'POST',headers:{'Authorization':'Bearer '+(localStorage.getItem('sub_admin_token')||'')},body:fd});const data=await res.json().catch(()=>({}));if(res.status===401){localStorage.removeItem('sub_admin_token');location.reload();throw new Error('登录已过期，请重新登录');}if(!res.ok)throw new Error(data.error||'上传失败');target.cover=data.url;await loadImages();message.success('图片已上传');}catch(e){message.error(e instanceof TypeError?'无法连接后台，服务可能正在重启，请稍后重试':e.message);}finally{uploadingImage.value=false;}}
+    function pickEditImage(file){uploadImage(file,editForm);return false;}
+    function imageLabel(img){const name=(img.name||'').slice(0,10);const time=img.updated_at?new Date(img.updated_at*1000).toLocaleString():'';return name+(time?' · '+time:'');}
     async function save(){try{await api('/admin/videos','POST',form);message.success('已保存');load();}catch(e){message.error(e.message);}}
-    function edit(v){Object.assign(form,{id:v.id,title:v.title,category:v.category,group:v.group,cover:v.cover,play_url:v.play_url,file_path:v.file_path,remark:v.remark,enabled:v.enabled});}
+    function edit(v){Object.assign(editForm,{id:v.id,title:v.title,category:v.category,group:v.group,cover:v.cover,play_url:v.play_url,file_path:v.file_path,remark:v.remark,enabled:v.enabled});editVisible.value=true;}
+    async function saveEdit(){editSaving.value=true;try{await api('/admin/videos','POST',editForm);message.success('视频已更新');editVisible.value=false;load();}catch(e){message.error(e.message);}finally{editSaving.value=false;}}
+    async function toggleEnabled(record,checked){togglingId.value=record.id;try{await api('/admin/videos/'+encodeURIComponent(record.id)+'/enabled','POST',{enabled:checked});record.enabled=checked;message.success(checked?'视频已启用':'视频已停用');}catch(e){message.error(e.message);}finally{togglingId.value='';}}
     function del(v){confirmDelete('确认删除该视频？','删除后不可恢复。','/admin/videos/'+encodeURIComponent(v.id),load);}
-    onMounted(()=>{load();loadCats();});
-    return{videos,categories,cols,form,save,edit,del};
+    onMounted(()=>{load();loadCats();loadImages();});
+    return{videos,categories,cols,form,editForm,images,loadingImages,uploadingImage,togglingId,editVisible,editSaving,pickEditImage,loadImages,imageLabel,save,saveEdit,edit,toggleEnabled,del};
   }
 };
 
@@ -417,7 +445,7 @@ const CategoriesPage={
     <a-card title="分类列表">
       <a-table :dataSource="categories" :columns="cols" rowKey="id" :pagination="false" size="middle">
         <template #bodyCell="{column,record}">
-          <template v-if="column.key==='action'"><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
+          <template v-if="column.key==='action'"><a-switch :checked="record.enabled" :loading="togglingId===record.id" size="small" style="margin-right:12px" @change="checked=>toggleEnabled(record,checked)"/><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
           <template v-if="column.dataIndex==='enabled'"><a-tag :color="record.enabled?'green':'default'">{{record.enabled?'启用':'停用'}}</a-tag></template>
           <template v-if="column.dataIndex==='access'"><a-tag :color="record.access==='member'?'gold':'blue'">{{record.access==='member'?'会员':'非会员'}}</a-tag></template>
         </template>
@@ -426,14 +454,16 @@ const CategoriesPage={
   </div>`,
   setup(){
     const categories=ref([]);
+    const togglingId=ref('');
     const form=reactive({id:'',name:'',sort:0,access:'free',enabled:true});
     const cols=[{title:'ID',dataIndex:'id'},{title:'名称',dataIndex:'name'},{title:'排序',dataIndex:'sort'},{title:'权限',dataIndex:'access'},{title:'状态',dataIndex:'enabled'},{title:'操作',key:'action'}];
     async function load(){try{const d=await api('/admin/categories');categories.value=d.categories;}catch(e){message.error(e.message);}}
     async function save(){try{await api('/admin/categories','POST',form);message.success('已保存');load();}catch(e){message.error(e.message);}}
     function edit(c){Object.assign(form,{id:c.id,name:c.name,sort:c.sort,access:c.access||'free',enabled:c.enabled});}
+    async function toggleEnabled(record,checked){togglingId.value=record.id;try{await api('/admin/categories/'+encodeURIComponent(record.id)+'/enabled','POST',{enabled:checked});record.enabled=checked;message.success(checked?'分类已启用':'分类已停用');}catch(e){message.error(e.message);}finally{togglingId.value='';}}
     function del(c){confirmDelete('确认删除该分类？','删除后不可恢复。','/admin/categories/'+encodeURIComponent(c.id),load);}
     onMounted(load);
-    return{categories,cols,form,save,edit,del};
+    return{categories,togglingId,cols,form,save,edit,toggleEnabled,del};
   }
 };
 

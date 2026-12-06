@@ -3,4 +3,8 @@
 *.db-shm
 *.db-wal
 .token
+.env
+.env.local
+.env.production
+data/
 

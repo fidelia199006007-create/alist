@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +57,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("GET /play/{id}", a.handlePlay)
 	mux.HandleFunc("GET /api/v1/version", a.handleVersionCheck)
 	mux.HandleFunc("GET /download/{name}", a.handleDownloadFile)
+	mux.HandleFunc("GET /live-images/{name}", a.handleLiveImage)
 
 	// web admin
 	mux.HandleFunc("GET /admin", a.handleAdminPage)
@@ -71,6 +73,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("DELETE /admin/plans/{id}", a.admin(a.handleDeletePlan))
 	mux.HandleFunc("POST /admin/codes", a.admin(a.handleGenerateCodes))
 	mux.HandleFunc("GET /admin/codes", a.admin(a.handleListCodes))
+	mux.HandleFunc("POST /admin/codes/bulk-delete", a.admin(a.handleBulkDeleteCodes))
 	mux.HandleFunc("DELETE /admin/codes/{code}", a.admin(a.handleDeleteCode))
 	mux.HandleFunc("POST /admin/codes/{code}/plan", a.admin(a.handleUpdateCodePlan))
 	mux.HandleFunc("POST /admin/devices/{id}/ban", a.admin(a.handleBanDevice(true)))
@@ -79,6 +82,7 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("POST /admin/devices/{id}/plan", a.admin(a.handleSetDevicePlan))
 	mux.HandleFunc("POST /admin/devices/{id}/rebind", a.admin(a.handleSetDeviceRebind))
 	mux.HandleFunc("POST /admin/devices/{id}/live", a.admin(a.handleSetDeviceLiveSource))
+	mux.HandleFunc("POST /admin/devices/bulk-delete", a.admin(a.handleBulkDeleteDevices))
 	mux.HandleFunc("DELETE /admin/devices/{id}", a.admin(a.handleDeleteDevice))
 	mux.HandleFunc("GET /admin/devices", a.admin(a.handleListDevices))
 	mux.HandleFunc("GET /admin/settings", a.admin(a.handleGetSettings))
@@ -100,6 +104,9 @@ func New(st *store.Store, adminUser, adminPass, adminHTML string, assetsFS embed
 	mux.HandleFunc("DELETE /admin/categories/{id}", a.admin(a.handleDeleteCategory))
 	mux.HandleFunc("GET /admin/lives", a.admin(a.handleListLiveSources))
 	mux.HandleFunc("POST /admin/lives", a.admin(a.handleCreateLiveSource))
+	mux.HandleFunc("POST /admin/lives/upload-image", a.admin(a.handleUploadLiveImage))
+	mux.HandleFunc("GET /admin/lives/images", a.admin(a.handleListLiveImages))
+	mux.HandleFunc("POST /admin/lives/{id}/enabled", a.admin(a.handleSetLiveSourceEnabled))
 	mux.HandleFunc("DELETE /admin/lives/{id}", a.admin(a.handleDeleteLiveSource))
 	mux.HandleFunc("GET /admin/stats", a.admin(a.handleStats))
 	mux.HandleFunc("GET /admin/version", a.admin(a.handleGetAppVersion))
@@ -226,26 +233,41 @@ func (a *api) handleInfo(w http.ResponseWriter, r *http.Request) {
 		wechat, _ = a.store.GetSetting("contact_wechat")
 	}
 	phone, _ := a.store.DevicePhone(deviceID)
-	liveSource, _ := a.store.DeviceLiveSource(deviceID)
-	hasLiveSource := liveSource != nil && liveSource.Enabled
+	liveSources, _ := a.store.ListDeviceLiveSources(deviceID)
+	hasLiveSource := false
 	liveSourceID, liveSourceName := "", ""
-	if liveSource != nil {
-		liveSourceID = liveSource.ID
-		liveSourceName = liveSource.Name
+	liveArr := make([]map[string]any, 0, len(liveSources))
+	for _, liveSource := range liveSources {
+		if !liveSource.Enabled {
+			continue
+		}
+		if !hasLiveSource {
+			liveSourceID = liveSource.ID
+			liveSourceName = liveSource.Name
+			hasLiveSource = true
+		}
+		liveArr = append(liveArr, map[string]any{
+			"id":      liveSource.ID,
+			"name":    liveSource.Name,
+			"pic":     liveSource.Pic,
+			"url":     liveSource.URL,
+			"enabled": true,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"device_id":      deviceID,
-		"plan":           planID,
-		"plan_name":      planName,
-		"expire_at":      expireAt,
-		"is_free":        isFree,
-		"contact_qq":     qq,
-		"contact_tg":     tg,
-		"contact_wechat": wechat,
-		"phone":          phone,
-		"has_live_source":   hasLiveSource,
-		"live_source_id":    liveSourceID,
-		"live_source_name":  liveSourceName,
+		"device_id":        deviceID,
+		"plan":             planID,
+		"plan_name":        planName,
+		"expire_at":        expireAt,
+		"is_free":          isFree,
+		"contact_qq":       qq,
+		"contact_tg":       tg,
+		"contact_wechat":   wechat,
+		"phone":            phone,
+		"has_live_source":  hasLiveSource,
+		"live_source_id":   liveSourceID,
+		"live_source_name": liveSourceName,
+		"live_sources":     liveArr,
 	})
 }
 
@@ -376,10 +398,12 @@ func (a *api) handleSite(w http.ResponseWriter, r *http.Request) {
 				deviceID = id
 			}
 			if deviceID != "" {
-				if ls, err := a.store.DeviceLiveSource(deviceID); err == nil && ls != nil {
+				if sources, err := a.store.ListDeviceLiveSources(deviceID); err == nil && len(sources) > 0 {
 					bound = true
-					if ls.Enabled {
-						lives = append(lives, *ls)
+					for _, ls := range sources {
+						if ls.Enabled {
+							lives = append(lives, ls)
+						}
 					}
 				}
 			}
@@ -439,9 +463,11 @@ func injectLives(cfg string, lives []store.LiveSource) string {
 	liveArr := make([]map[string]any, 0, len(lives))
 	for _, ls := range lives {
 		liveArr = append(liveArr, map[string]any{
-			"name": ls.Name,
-			"type": "0",
-			"url":  ls.URL,
+			"name":    ls.Name,
+			"type":    "0",
+			"url":     ls.URL,
+			"pic":     ls.Pic,
+			"enabled": true,
 		})
 	}
 	obj["lives"] = liveArr
@@ -715,6 +741,43 @@ func (a *api) handleDeleteCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (a *api) handleBulkDeleteCodes(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Codes          []string `json:"codes"`
+		DeletePassword string   `json:"delete_password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if !a.checkDeletePassword(w, req.DeletePassword) {
+		return
+	}
+	if len(req.Codes) == 0 {
+		writeError(w, http.StatusBadRequest, "请选择要删除的卡密")
+		return
+	}
+	deleted := make([]string, 0, len(req.Codes))
+	failures := make([]string, 0)
+	for _, code := range req.Codes {
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		if err := a.store.DeleteCode(code); err != nil {
+			failures = append(failures, code+": "+err.Error())
+		} else {
+			deleted = append(deleted, code)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            len(failures) == 0,
+		"deleted_count": len(deleted),
+		"deleted":       deleted,
+		"errors":        failures,
+	})
+}
+
 func (a *api) handleUpdateCodePlan(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	var req struct {
@@ -766,18 +829,22 @@ func (a *api) handleExtendDevice(w http.ResponseWriter, r *http.Request) {
 func (a *api) handleSetDeviceLiveSource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		LiveSourceID string `json:"live_source_id"`
+		LiveSourceID  string   `json:"live_source_id"`
+		LiveSourceIDs []string `json:"live_source_ids"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
 		return
 	}
-	sourceID := strings.TrimSpace(req.LiveSourceID)
-	if err := a.store.SetDeviceLiveSource(id, sourceID); err != nil {
+	ids := req.LiveSourceIDs
+	if len(ids) == 0 && strings.TrimSpace(req.LiveSourceID) != "" {
+		ids = []string{strings.TrimSpace(req.LiveSourceID)}
+	}
+	if err := a.store.SetDeviceLiveSources(id, ids); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device_id": id, "live_source_id": sourceID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device_id": id, "live_source_ids": ids})
 }
 
 func (a *api) handleSetDevicePlan(w http.ResponseWriter, r *http.Request) {
@@ -829,6 +896,43 @@ func (a *api) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (a *api) handleBulkDeleteDevices(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeviceIDs      []string `json:"device_ids"`
+		DeletePassword string   `json:"delete_password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if !a.checkDeletePassword(w, req.DeletePassword) {
+		return
+	}
+	if len(req.DeviceIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "请选择要删除的设备")
+		return
+	}
+	deleted := make([]string, 0, len(req.DeviceIDs))
+	failures := make([]string, 0)
+	for _, deviceID := range req.DeviceIDs {
+		deviceID = strings.TrimSpace(deviceID)
+		if deviceID == "" {
+			continue
+		}
+		if err := a.store.DeleteDevice(deviceID); err != nil {
+			failures = append(failures, deviceID+": "+err.Error())
+		} else {
+			deleted = append(deleted, deviceID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            len(failures) == 0,
+		"deleted_count": len(deleted),
+		"deleted":       deleted,
+		"errors":        failures,
+	})
+}
+
 func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	dp, _ := a.store.GetSetting("delete_password")
 	ap, _ := a.store.GetSetting("admin_password")
@@ -849,11 +953,11 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		swechat = wechat
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"delete_password_set": dp != "",
-		"admin_password_set":  ap != "",
-		"contact_qq":          qq,
-		"contact_tg":          tg,
-		"contact_wechat":      wechat,
+		"delete_password_set":    dp != "",
+		"admin_password_set":     ap != "",
+		"contact_qq":             qq,
+		"contact_tg":             tg,
+		"contact_wechat":         wechat,
 		"startup_contact_qq":     sqq,
 		"startup_contact_tg":     stg,
 		"startup_contact_wechat": swechat,
@@ -932,12 +1036,16 @@ func (a *api) requireDeletePassword(w http.ResponseWriter, r *http.Request) bool
 		writeError(w, http.StatusBadRequest, "请输入删除密码")
 		return false
 	}
+	return a.checkDeletePassword(w, req.DeletePassword)
+}
+
+func (a *api) checkDeletePassword(w http.ResponseWriter, password string) bool {
 	stored, _ := a.store.GetSetting("delete_password")
 	if stored == "" {
 		writeError(w, http.StatusBadRequest, "请先在设置中配置删除密码")
 		return false
 	}
-	if req.DeletePassword != stored {
+	if password != stored {
 		writeError(w, http.StatusForbidden, "删除密码错误")
 		return false
 	}
@@ -969,7 +1077,7 @@ func (a *api) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"secret": secret,
+		"secret":  secret,
 		"otpauth": totpProvisioningURL(secret),
 	})
 }
@@ -1229,6 +1337,126 @@ func (a *api) handleCreateLiveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "live": ls})
+}
+
+func (a *api) handleSetLiveSourceEnabled(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if err := a.store.SetLiveSourceEnabled(id, req.Enabled); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
+}
+
+func (a *api) handleListLiveImages(w http.ResponseWriter, r *http.Request) {
+	type imageItem struct {
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		UpdatedAt int64  `json:"updated_at"`
+	}
+	dir := filepath.Join(a.uploadDir, "live-images")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	allowed := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
+	images := make([]imageItem, 0)
+	base := baseURL(r)
+	for _, entry := range entries {
+		if entry.IsDir() || !allowed[strings.ToLower(filepath.Ext(entry.Name()))] {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		images = append(images, imageItem{
+			Name:      entry.Name(),
+			URL:       base + "/live-images/" + url.PathEscape(entry.Name()),
+			UpdatedAt: info.ModTime().Unix(),
+		})
+	}
+	sort.Slice(images, func(i, j int) bool {
+		return images[i].UpdatedAt > images[j].UpdatedAt
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"images": images})
+}
+
+func (a *api) handleUploadLiveImage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		writeError(w, http.StatusBadRequest, "上传失败，图片不能超过 10MB")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "缺少图片文件")
+		return
+	}
+	defer file.Close()
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	allowed := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
+	if !allowed[ext] {
+		writeError(w, http.StatusBadRequest, "只支持 jpg、jpeg、png、webp、gif 图片")
+		return
+	}
+	dir := filepath.Join(a.uploadDir, "live-images")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	token, err := newSessionToken()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	name := token + ext
+	dst := filepath.Join(dir, name)
+	out, err := os.Create(dst)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if _, err := io.Copy(out, file); err != nil {
+		out.Close()
+		_ = os.Remove(dst)
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out.Close()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"url": baseURL(r) + "/live-images/" + name,
+	})
+}
+
+func (a *api) handleLiveImage(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" || name != filepath.Base(name) {
+		writeError(w, http.StatusNotFound, "图片不存在")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	allowed := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
+	if !allowed[ext] {
+		writeError(w, http.StatusNotFound, "图片不存在")
+		return
+	}
+	path := filepath.Join(a.uploadDir, "live-images", name)
+	if _, err := os.Stat(path); err != nil {
+		writeError(w, http.StatusNotFound, "图片不存在")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, path)
 }
 
 func (a *api) handleDeleteLiveSource(w http.ResponseWriter, r *http.Request) {
@@ -1515,4 +1743,3 @@ func baseURL(r *http.Request) string {
 	}
 	return scheme + "://" + r.Host
 }
-

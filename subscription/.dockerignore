@@ -5,4 +5,7 @@
 *.db-wal
 data
 .token
+.env
+.env.local
+.env.production
 

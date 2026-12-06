@@ -30,5 +30,7 @@ COPY --from=builder /out/subscription /app/subscription
 VOLUME ["/app/data"]
 EXPOSE 8080
 
+ENV SUB_ADDR=:8080 \
+    SUB_DB=/app/data/subscription.db
+
 ENTRYPOINT ["/app/subscription"]
-CMD ["-addr", ":8080", "-db", "/app/data/subscription.db"]

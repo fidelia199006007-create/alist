@@ -77,6 +77,39 @@ function confirmDelete(title, content, url, onSuccess){
   });
 }
 
+function confirmBatchDelete(title, count, endpoint, body, onSuccess){
+  let pwd='';
+  Modal.confirm({
+    title,
+    content: h('div', [
+      h('p', `已选择 ${count} 项，删除后不可恢复。`),
+      h('input', {
+        type:'password',
+        placeholder:'请输入删除密码',
+        style:'width:100%;padding:8px;margin-top:8px;border:1px solid #d9d9d9;border-radius:6px',
+        onInput:e=>{pwd=e.target.value;}
+      })
+    ]),
+    okText:'删除',
+    okType:'danger',
+    onOk:async()=>{
+      if(!pwd){message.error('请输入删除密码');return Promise.reject();}
+      try{
+        const data=await api(endpoint,'POST',{...body,delete_password:pwd});
+        if(data.errors&&data.errors.length){
+          message.warning(`已删除 ${data.deleted_count} 项，失败 ${data.errors.length} 项`);
+        }else{
+          message.success(`已删除 ${data.deleted_count} 项`);
+        }
+        if(onSuccess)onSuccess();
+      }catch(e){
+        message.error(e.message);
+        return Promise.reject();
+      }
+    }
+  });
+}
+
 const StatsPage={
   template:`<div class="page"><a-row :gutter="[16,16]"><a-col :span="8" v-for="s in stats" :key="s.label"><a-card style="text-align:center"><div class="stat-num">{{s.value}}</div><div class="stat-label">{{s.label}}</div></a-card></a-col></a-row></div>`,
   setup(){const stats=ref([]);onMounted(async()=>{try{const d=await api('/admin/stats');stats.value=[{label:'设备总数',value:d.total_devices},{label:'活跃订阅',value:d.active_subscriptions},{label:'7天内到期',value:d.expiring_soon},{label:'未用卡密',value:d.codes_unused},{label:'已用卡密',value:d.codes_used}];}catch(e){message.error(e.message);}});return{stats};}
@@ -118,7 +151,7 @@ const PlansPage={
       {title:'操作',key:'action'}
     ];
     async function load(){try{const d=await api('/admin/plans');plans.value=d.plans;}catch(e){message.error(e.message);}}
-    async function save(){try{await api('/admin/plans','POST',{id:form.id,name:form.name,price_cents:form.price_cents,duration_days:form.duration_days,max_devices:form.max_devices,site_groups:form.groups.split(',').map(s=>s.trim()).filter(Boolean),enabled:form.enabled});message.success('已保存');load();}catch(e){message.error(e.message);}}
+    async function save(){try{await api('/admin/plans','POST',{id:form.id,name:form.name,price_cents:form.price_cents,duration_days:form.duration_days,max_devices:form.max_devices,site_groups:(form.groups||'').split(',').map(s=>s.trim()).filter(Boolean),enabled:form.enabled});message.success('已保存');load();}catch(e){message.error(e.message);}}
     function edit(p){Object.assign(form,{id:p.id,name:p.name,price_cents:p.price_cents,duration_days:p.duration_days,max_devices:p.max_devices,groups:(p.site_groups||[]).join(','),enabled:p.enabled});}
     function del(p){confirmDelete('确认删除该套餐？','被卡密或设备使用的套餐不能删除。','/admin/plans/'+encodeURIComponent(p.id),load);}
     onMounted(load);
@@ -142,8 +175,11 @@ const CodesPage={
       <div class="toolbar">
         <a-input v-model:value="batchQuery" placeholder="按批次号查询，留空展示全部" style="width:300px"/>
         <a-button @click="query">查询</a-button>
+        <a-button @click="selectAllCodes">全选</a-button>
+        <a-button @click="clearCodeSelection">取消选择</a-button>
+        <a-button danger :disabled="!selectedCodeKeys.length" @click="batchDeleteCodes">批量删除（{{selectedCodeKeys.length}}）</a-button>
       </div>
-      <a-table :dataSource="codes" :columns="cols" rowKey="code" size="middle">
+      <a-table :dataSource="codes" :columns="cols" rowKey="code" size="middle" :row-selection="codeRowSelection">
         <template #bodyCell="{column,record}">
           <template v-if="column.dataIndex==='status'"><a-tag :color="record.status==='used'?'green':'blue'">{{record.status==='used'?'已用':'未用'}}</a-tag></template>
           <template v-if="column.dataIndex==='activated_at'">{{fmtTime(record.activated_at)}}</template>
@@ -164,6 +200,8 @@ const CodesPage={
     const planTarget=reactive({code:'',plan_id:''});
     const form=reactive({plan_id:'',count:10,batch_id:'',prefix:''});
     const batchQuery=ref('');
+    const selectedCodeKeys=ref([]);
+    const codeRowSelection=Vue.computed(()=>({selectedRowKeys:selectedCodeKeys.value,preserveSelectedRowKeys:true,onChange:keys=>{selectedCodeKeys.value=keys;}}));
     const cols=[
       {title:'卡密',dataIndex:'code',customRender:({text})=>h('code',text)},
       {title:'套餐',dataIndex:'plan_id'},
@@ -174,14 +212,17 @@ const CodesPage={
       {title:'激活时间',dataIndex:'activated_at'},
       {title:'操作',key:'action'}
     ];
-    async function loadPlans(){try{const d=await api('/admin/plans');plans.value=d.plans;if(!form.plan_id&&d.plans.length)form.plan_id=d.plans[0].id;}catch(e){message.error(e.message);}}
+    async function loadPlans(){try{const d=await api('/admin/plans');plans.value=d.plans||[];if(!form.plan_id&&plans.value.length)form.plan_id=plans.value[0].id;}catch(e){message.error(e.message);}}
     async function gen(){try{const d=await api('/admin/codes','POST',form);genResult.value=d.codes.join('\n');message.success('已生成 '+d.count+' 张');}catch(e){message.error(e.message);}}
-    async function query(){try{const q=batchQuery.value?('?batch_id='+encodeURIComponent(batchQuery.value)):'';const d=await api('/admin/codes'+q);codes.value=d.codes;}catch(e){message.error(e.message);}}
+    async function query(){try{const q=batchQuery.value?('?batch_id='+encodeURIComponent(batchQuery.value)):'';const d=await api('/admin/codes'+q);codes.value=d.codes||[];selectedCodeKeys.value=[];}catch(e){message.error(e.message);}}
+    function selectAllCodes(){selectedCodeKeys.value=codes.value.map(c=>c.code);}
+    function clearCodeSelection(){selectedCodeKeys.value=[];}
+    function batchDeleteCodes(){if(!selectedCodeKeys.value.length)return;confirmBatchDelete('批量删除卡密',selectedCodeKeys.value.length,'/admin/codes/bulk-delete',{codes:[...selectedCodeKeys.value]},query);}
     function openPlan(c){planTarget.code=c.code;planTarget.plan_id=c.plan_id;planVisible.value=true;}
     async function doChangePlan(){try{await api('/admin/codes/'+encodeURIComponent(planTarget.code)+'/plan','POST',{plan_id:planTarget.plan_id});message.success('已修改');planVisible.value=false;query();}catch(e){message.error(e.message);}}
     function delCode(c){confirmDelete('确认删除该卡密？','删除后，使用该卡密激活的设备也会一并删除。','/admin/codes/'+encodeURIComponent(c.code),query);}
     onMounted(()=>{loadPlans();query();});
-    return{plans,codes,genResult,form,batchQuery,cols,gen,query,planVisible,planTarget,openPlan,doChangePlan,delCode,fmtTime};
+    return{plans,codes,genResult,form,batchQuery,selectedCodeKeys,codeRowSelection,cols,gen,query,selectAllCodes,clearCodeSelection,batchDeleteCodes,planVisible,planTarget,openPlan,doChangePlan,delCode,fmtTime};
   }
 };
 
@@ -198,15 +239,18 @@ const DevicesPage={
         <a-input v-model:value="searchQuery" :placeholder="searchField==='phone'?'输入手机号':searchField==='device'?'输入设备ID':'输入卡密'" style="width:280px" @pressEnter="load"/>
         <a-button type="primary" @click="load">搜索</a-button>
         <a-button @click="resetSearch">重置</a-button>
+        <a-button @click="selectAllDevices">全选</a-button>
+        <a-button @click="clearDeviceSelection">取消选择</a-button>
+        <a-button danger :disabled="!selectedDeviceKeys.length" @click="batchDeleteDevices">批量删除（{{selectedDeviceKeys.length}}）</a-button>
       </div>
-      <a-table :dataSource="devices" :columns="cols" rowKey="device_id" size="middle">
+      <a-table :dataSource="devices" :columns="cols" rowKey="device_id" size="middle" :row-selection="deviceRowSelection">
         <template #bodyCell="{column,record}">
           <template v-if="column.dataIndex==='last_code'"><code v-if="record.last_code">{{record.last_code}}</code><span v-else>-</span></template>
           <template v-if="column.dataIndex==='phone'">{{record.phone||'-'}}</template>
           <template v-if="column.dataIndex==='allow_rebind'"><a-switch :checked="record.allow_rebind" @change="(v)=>toggleRebind(record,v)"/></template>
           <template v-if="column.dataIndex==='expire_at'">{{fmtTime(record.expire_at)}}</template>
           <template v-if="column.dataIndex==='status'"><a-tag :color="record.status==='active'?'green':'red'">{{record.status==='active'?'正常':'封禁'}}</a-tag></template>
-          <template v-if="column.dataIndex==='live_source_name'"><span v-if="record.live_source_name">{{record.live_source_name}}</span><span v-else style="color:#999">未绑定</span></template>
+          <template v-if="column.dataIndex==='live_source_name'"><span v-if="record.live_source_names && record.live_source_names.length">{{record.live_source_names.join('、')}}</span><span v-else style="color:#999">未绑定</span></template>
           <template v-if="column.dataIndex==='created_at'">{{fmtTime(record.created_at)}}</template>
           <template v-if="column.key==='action'">
             <a-button size="small" type="primary" @click="openExtend(record)">续期</a-button>
@@ -228,8 +272,8 @@ const DevicesPage={
       <a-input-password v-model:value="deletePwd" placeholder="请输入删除密码"/>
     </a-modal>
     <a-modal v-model:open="liveVisible" title="绑定直播源" @ok="doBindLive">
-      <p>设备 <code>{{liveTarget.device_id}}</code>，每台设备只能绑定一个直播源。</p>
-      <a-select v-model:value="liveTarget.live_source_id" style="width:100%" placeholder="选择直播源" allow-clear>
+      <p>设备 <code>{{liveTarget.device_id}}</code>，可以选择多个直播源。</p>
+      <a-select v-model:value="liveTarget.live_source_ids" mode="multiple" style="width:100%" placeholder="选择直播源（可多选）" allow-clear>
         <a-select-option v-for="l in lives" :key="l.id" :value="l.id">{{l.name}}</a-select-option>
       </a-select>
     </a-modal>
@@ -245,9 +289,11 @@ const DevicesPage={
     const devices=ref([]);
     const lives=ref([]),plans=ref([]);
     const searchField=ref('phone'),searchQuery=ref('');
+    const selectedDeviceKeys=ref([]);
+    const deviceRowSelection=Vue.computed(()=>({selectedRowKeys:selectedDeviceKeys.value,preserveSelectedRowKeys:true,onChange:keys=>{selectedDeviceKeys.value=keys;}}));
     const extendVisible=ref(false),deleteVisible=ref(false),liveVisible=ref(false),planVisible=ref(false);
     const extendTarget=reactive({device_id:''}),deleteTarget=reactive({device_id:''});
-    const liveTarget=reactive({device_id:'',live_source_id:undefined});
+    const liveTarget=reactive({device_id:'',live_source_ids:[]});
     const planTarget=reactive({device_id:'',plan_id:undefined,plan_name:''});
     const extendDays=ref(30),deletePwd=ref('');
     const cols=[
@@ -262,22 +308,25 @@ const DevicesPage={
       {title:'注册时间',dataIndex:'created_at'},
       {title:'操作',key:'action'}
     ];
-    async function load(){try{const keyword=searchQuery.value.trim();const q=keyword?('?field='+encodeURIComponent(searchField.value)+'&q='+encodeURIComponent(keyword)):'';const d=await api('/admin/devices'+q);devices.value=d.devices;}catch(e){message.error(e.message);}}
+    async function load(){try{const keyword=searchQuery.value.trim();const q=keyword?('?field='+encodeURIComponent(searchField.value)+'&q='+encodeURIComponent(keyword)):'';const d=await api('/admin/devices'+q);devices.value=d.devices||[];selectedDeviceKeys.value=[];}catch(e){message.error(e.message);}}
+    function selectAllDevices(){selectedDeviceKeys.value=devices.value.map(d=>d.device_id);}
+    function clearDeviceSelection(){selectedDeviceKeys.value=[];}
+    function batchDeleteDevices(){if(!selectedDeviceKeys.value.length)return;confirmBatchDelete('批量删除设备',selectedDeviceKeys.value.length,'/admin/devices/bulk-delete',{device_ids:[...selectedDeviceKeys.value]},load);}
     function resetSearch(){searchQuery.value='';load();}
     function openExtend(r){Object.assign(extendTarget,r);extendDays.value=30;extendVisible.value=true;}
     async function doExtend(){try{await api('/admin/devices/'+encodeURIComponent(extendTarget.device_id)+'/extend','POST',{days:extendDays.value});message.success('已续期');extendVisible.value=false;load();}catch(e){message.error(e.message);}}
     async function toggleBan(r){const act=r.status==='active'?'ban':'unban';try{await api('/admin/devices/'+encodeURIComponent(r.device_id)+'/'+act,'POST');message.success('已操作');load();}catch(e){message.error(e.message);}}
-    async function loadLives(){try{const d=await api('/admin/lives');lives.value=d.lives.filter(l=>l.enabled);}catch(e){message.error(e.message);}}
-    async function loadPlans(){try{const d=await api('/admin/plans');plans.value=d.plans.filter(p=>p.enabled);}catch(e){message.error(e.message);}}
+    async function loadLives(){try{const d=await api('/admin/lives');lives.value=(d.lives||[]).filter(l=>l.enabled);}catch(e){message.error(e.message);}}
+    async function loadPlans(){try{const d=await api('/admin/plans');plans.value=(d.plans||[]).filter(p=>p.enabled);}catch(e){message.error(e.message);}}
     async function toggleRebind(r,v){try{await api('/admin/devices/'+encodeURIComponent(r.device_id)+'/rebind','POST',{allow:v});message.success(v?'已开启换绑':'已关闭换绑');load();}catch(e){message.error(e.message);}}
     function openPlan(r){planTarget.device_id=r.device_id;planTarget.plan_id=r.plan_id||undefined;planTarget.plan_name=r.plan_name||'';planVisible.value=true;}
     async function doSetPlan(){try{await api('/admin/devices/'+encodeURIComponent(planTarget.device_id)+'/plan','POST',{plan_id:planTarget.plan_id||''});message.success('套餐已更换');planVisible.value=false;load();}catch(e){message.error(e.message);}}
-    function openLive(r){liveTarget.device_id=r.device_id;liveTarget.live_source_id=r.live_source_id||undefined;liveVisible.value=true;}
-    async function doBindLive(){try{await api('/admin/devices/'+encodeURIComponent(liveTarget.device_id)+'/live','POST',{live_source_id:liveTarget.live_source_id||''});message.success('已绑定');liveVisible.value=false;load();}catch(e){message.error(e.message);}}
+    function openLive(r){liveTarget.device_id=r.device_id;liveTarget.live_source_ids=[...(r.live_source_ids||[])];if(!liveTarget.live_source_ids.length&&r.live_source_id)liveTarget.live_source_ids=[r.live_source_id];liveVisible.value=true;}
+    async function doBindLive(){try{await api('/admin/devices/'+encodeURIComponent(liveTarget.device_id)+'/live','POST',{live_source_ids:liveTarget.live_source_ids});message.success('已绑定');liveVisible.value=false;load();}catch(e){message.error(e.message);}}
     function openDelete(r){Object.assign(deleteTarget,r);deletePwd.value='';deleteVisible.value=true;}
     async function doDelete(){try{await api('/admin/devices/'+encodeURIComponent(deleteTarget.device_id),'DELETE',{delete_password:deletePwd.value});message.success('已删除');deleteVisible.value=false;load();}catch(e){message.error(e.message);}}
     onMounted(()=>{load();loadLives();loadPlans();});
-    return{devices,lives,plans,searchField,searchQuery,load,cols,extendVisible,deleteVisible,liveVisible,planVisible,extendTarget,deleteTarget,liveTarget,planTarget,extendDays,deletePwd,resetSearch,openExtend,doExtend,toggleBan,toggleRebind,openLive,doBindLive,openPlan,doSetPlan,openDelete,doDelete,fmtTime};
+    return{devices,lives,plans,searchField,searchQuery,selectedDeviceKeys,deviceRowSelection,load,cols,extendVisible,deleteVisible,liveVisible,planVisible,extendTarget,deleteTarget,liveTarget,planTarget,extendDays,deletePwd,selectAllDevices,clearDeviceSelection,batchDeleteDevices,resetSearch,openExtend,doExtend,toggleBan,toggleRebind,openLive,doBindLive,openPlan,doSetPlan,openDelete,doDelete,fmtTime};
   }
 };
 
@@ -344,7 +393,7 @@ const VideosPage={
     const form=reactive({id:'',title:'',category:'',group:'basic',cover:'',play_url:'',file_path:'',remark:'',enabled:true});
     const cols=[{title:'ID',dataIndex:'id'},{title:'标题',dataIndex:'title'},{title:'分类',dataIndex:'category'},{title:'状态',dataIndex:'enabled'},{title:'操作',key:'action'}];
     async function load(){try{const d=await api('/admin/videos');videos.value=d.videos;}catch(e){message.error(e.message);}}
-    async function loadCats(){try{const d=await api('/admin/categories');categories.value=d.categories.filter(c=>c.enabled);}catch(e){}}
+    async function loadCats(){try{const d=await api('/admin/categories');categories.value=(d.categories||[]).filter(c=>c.enabled);}catch(e){}}
     async function save(){try{await api('/admin/videos','POST',form);message.success('已保存');load();}catch(e){message.error(e.message);}}
     function edit(v){Object.assign(form,{id:v.id,title:v.title,category:v.category,group:v.group,cover:v.cover,play_url:v.play_url,file_path:v.file_path,remark:v.remark,enabled:v.enabled});}
     function del(v){confirmDelete('确认删除该视频？','删除后不可恢复。','/admin/videos/'+encodeURIComponent(v.id),load);}
@@ -395,31 +444,67 @@ const LivesPage={
         <a-form-item label="ID"><a-input v-model:value="form.id" placeholder="cctv" style="width:140px"/></a-form-item>
         <a-form-item label="分组名"><a-input v-model:value="form.name" placeholder="央视" style="width:140px"/></a-form-item>
         <a-form-item label="源地址"><a-input v-model:value="form.url" placeholder="http://.../iptv.m3u" style="width:320px"/></a-form-item>
+        <a-form-item label="图片地址"><a-input v-model:value="form.pic" placeholder="https://.../logo.png" style="width:300px"/></a-form-item>
+        <a-form-item><a-upload :before-upload="pickImage" accept="image/*" :show-upload-list="false"><a-button :loading="uploadingImage">上传图片</a-button></a-upload></a-form-item>
+        <a-form-item label="已上传图片"><a-select v-model:value="form.pic" :loading="loadingImages" allow-clear show-search option-filter-prop="label" style="width:260px" placeholder="选择历史图片" @focus="loadImages"><a-select-option v-for="img in images" :key="img.url" :value="img.url" :label="imageLabel(img)"><img :src="img.url" style="width:32px;height:22px;object-fit:cover;border-radius:3px;margin-right:8px;vertical-align:middle"/>{{imageLabel(img)}}</a-select-option></a-select></a-form-item>
         <a-form-item label="排序"><a-input-number v-model:value="form.sort"/></a-form-item>
         <a-form-item label="启用"><a-switch v-model:checked="form.enabled"/></a-form-item>
         <a-form-item><a-button type="primary" @click="save">保存</a-button></a-form-item>
       </a-form>
+      <div v-if="form.pic" style="margin-top:12px"><img :src="form.pic" style="width:120px;height:76px;object-fit:cover;border-radius:6px;border:1px solid #eee"/></div>
       <p style="color:rgba(0,0,0,.45);margin-top:12px">直播源地址填 m3u/txt 格式的直播源链接（IPTV 直播源），例如 http://xxx/iptv.m3u</p>
     </a-card>
     <a-card title="直播源列表">
       <a-table :dataSource="lives" :columns="cols" rowKey="id" :pagination="false" size="middle">
         <template #bodyCell="{column,record}">
-          <template v-if="column.key==='action'"><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
+          <template v-if="column.key==='action'"><a-switch :checked="record.enabled" :loading="togglingId===record.id" size="small" style="margin-right:12px" @change="checked=>toggleEnabled(record,checked)"/><a-button type="link" @click="edit(record)">编辑</a-button><a-button type="link" danger @click="del(record)">删除</a-button></template>
           <template v-if="column.dataIndex==='enabled'"><a-tag :color="record.enabled?'green':'default'">{{record.enabled?'启用':'停用'}}</a-tag></template>
+          <template v-if="column.dataIndex==='pic'"><img v-if="record.pic" :src="record.pic" style="width:64px;height:40px;object-fit:cover;border-radius:4px"/><span v-else>-</span></template>
         </template>
       </a-table>
     </a-card>
+    <a-modal v-model:open="editVisible" title="编辑直播源" :confirm-loading="editSaving" width="760px" @ok="saveEdit">
+      <a-form layout="vertical" :model="editForm">
+        <a-form-item label="ID"><a-input v-model:value="editForm.id" disabled/></a-form-item>
+        <a-form-item label="分组名"><a-input v-model:value="editForm.name"/></a-form-item>
+        <a-form-item label="源地址"><a-input v-model:value="editForm.url"/></a-form-item>
+        <a-form-item label="图片地址"><a-input v-model:value="editForm.pic"/></a-form-item>
+        <a-form-item label="图片">
+          <a-space wrap>
+            <a-upload :before-upload="pickEditImage" accept="image/*" :show-upload-list="false"><a-button :loading="uploadingImage">上传图片</a-button></a-upload>
+            <a-select v-model:value="editForm.pic" :loading="loadingImages" allow-clear show-search option-filter-prop="label" style="width:320px" placeholder="选择历史图片" @focus="loadImages"><a-select-option v-for="img in images" :key="img.url" :value="img.url" :label="imageLabel(img)"><img :src="img.url" style="width:32px;height:22px;object-fit:cover;border-radius:3px;margin-right:8px;vertical-align:middle"/>{{imageLabel(img)}}</a-select-option></a-select>
+          </a-space>
+        </a-form-item>
+        <a-form-item label="排序"><a-input-number v-model:value="editForm.sort"/></a-form-item>
+        <a-form-item label="启用"><a-switch v-model:checked="editForm.enabled"/></a-form-item>
+      </a-form>
+      <div v-if="editForm.pic" style="margin-top:4px"><img :src="editForm.pic" style="width:160px;height:100px;object-fit:cover;border-radius:6px;border:1px solid #eee"/></div>
+    </a-modal>
   </div>`,
   setup(){
     const lives=ref([]);
-    const form=reactive({id:'',name:'',url:'',sort:0,enabled:true});
-    const cols=[{title:'ID',dataIndex:'id'},{title:'分组名',dataIndex:'name'},{title:'源地址',dataIndex:'url'},{title:'排序',dataIndex:'sort'},{title:'状态',dataIndex:'enabled'},{title:'操作',key:'action'}];
-    async function load(){try{const d=await api('/admin/lives');lives.value=d.lives;}catch(e){message.error(e.message);}}
+    const uploadingImage=ref(false);
+    const loadingImages=ref(false);
+    const images=ref([]);
+    const togglingId=ref('');
+    const editVisible=ref(false);
+    const editSaving=ref(false);
+    const form=reactive({id:'',name:'',url:'',pic:'',sort:0,enabled:true});
+    const editForm=reactive({id:'',name:'',url:'',pic:'',sort:0,enabled:true});
+    const cols=[{title:'ID',dataIndex:'id'},{title:'分组名',dataIndex:'name'},{title:'源地址',dataIndex:'url'},{title:'图片',dataIndex:'pic'},{title:'排序',dataIndex:'sort'},{title:'状态',dataIndex:'enabled'},{title:'操作',key:'action'}];
+    async function load(){try{const d=await api('/admin/lives');lives.value=d.lives||[];}catch(e){message.error(e.message);}}
+    async function loadImages(){loadingImages.value=true;try{const d=await api('/admin/lives/images');images.value=d.images||[];}catch(e){message.error(e.message);}finally{loadingImages.value=false;}}
     async function save(){try{await api('/admin/lives','POST',form);message.success('已保存');load();}catch(e){message.error(e.message);}}
-    function edit(l){Object.assign(form,{id:l.id,name:l.name,url:l.url,sort:l.sort,enabled:l.enabled});}
+    function pickImage(file){uploadImage(file,form);return false;}
+    async function uploadImage(file,target){uploadingImage.value=true;const fd=new FormData();fd.append('file',file);try{const res=await fetch('/admin/lives/upload-image',{method:'POST',headers:{'Authorization':'Bearer '+(localStorage.getItem('sub_admin_token')||'')},body:fd});const data=await res.json().catch(()=>({}));if(res.status===401){localStorage.removeItem('sub_admin_token');location.reload();throw new Error('登录已过期，请重新登录');}if(!res.ok)throw new Error(data.error||'上传失败');target.pic=data.url;await loadImages();message.success('图片已上传');}catch(e){message.error(e instanceof TypeError?'无法连接后台，服务可能正在重启，请稍后重试':e.message);}finally{uploadingImage.value=false;}}
+    function pickEditImage(file){uploadImage(file,editForm);return false;}
+    function edit(l){Object.assign(editForm,{id:l.id,name:l.name,url:l.url,pic:l.pic||'',sort:l.sort,enabled:l.enabled});editVisible.value=true;}
+    async function saveEdit(){editSaving.value=true;try{await api('/admin/lives','POST',editForm);message.success('直播源已更新');editVisible.value=false;load();}catch(e){message.error(e.message);}finally{editSaving.value=false;}}
     function del(l){confirmDelete('确认删除该直播源？','绑定该源的设备会自动解除绑定。','/admin/lives/'+encodeURIComponent(l.id),load);}
-    onMounted(load);
-    return{lives,cols,form,save,edit,del};
+    async function toggleEnabled(record,checked){togglingId.value=record.id;try{await api('/admin/lives/'+encodeURIComponent(record.id)+'/enabled','POST',{enabled:checked});record.enabled=checked;message.success(checked?'直播源已启用':'直播源已停用');}catch(e){message.error(e.message);}finally{togglingId.value='';}}
+    function imageLabel(img){const name=(img.name||'').slice(0,10);const time=img.updated_at?new Date(img.updated_at*1000).toLocaleString():'';return name+(time?' · '+time:'');}
+    onMounted(()=>{load();loadImages();});
+    return{lives,uploadingImage,loadingImages,images,togglingId,editVisible,editSaving,cols,form,editForm,pickImage,pickEditImage,save,saveEdit,edit,del,loadImages,toggleEnabled,imageLabel};
   }
 };
 

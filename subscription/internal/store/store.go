@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -13,42 +14,44 @@ import (
 )
 
 var (
-	ErrCodeNotFound  = errors.New("卡密不存在")
-	ErrCodeUsed      = errors.New("卡密已经使用，如需换绑请联系管理员")
-	ErrCodeDisabled  = errors.New("卡密已被禁用")
-	ErrPlanDisabled  = errors.New("套餐已下架")
-	ErrDeviceBanned  = errors.New("设备已被封禁")
-	ErrTokenInvalid  = errors.New("订阅凭证无效")
-	ErrSubExpired    = errors.New("订阅已到期")
-	ErrPhoneRequired = errors.New("请输入手机号")
-	ErrPhoneInvalid  = errors.New("请输入正确的手机号")
-	ErrPhoneMismatch = errors.New("卡密绑定的手机号不一致")
+	ErrCodeNotFound     = errors.New("卡密不存在")
+	ErrCodeUsed         = errors.New("卡密已经使用，如需换绑请联系管理员")
+	ErrCodeDisabled     = errors.New("卡密已被禁用")
+	ErrPlanDisabled     = errors.New("套餐已下架")
+	ErrDeviceBanned     = errors.New("设备已被封禁")
+	ErrTokenInvalid     = errors.New("订阅凭证无效")
+	ErrSubExpired       = errors.New("订阅已到期")
+	ErrPhoneRequired    = errors.New("请输入手机号")
+	ErrPhoneInvalid     = errors.New("请输入正确的手机号")
+	ErrPhoneMismatch    = errors.New("卡密绑定的手机号不一致")
 	ErrDevicePhoneBound = errors.New("该设备已绑定其他手机号")
 	ErrRebindDisabled   = errors.New("如需换绑请联系管理员")
 )
 
 type Plan struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	PriceCents  int      `json:"price_cents"`
-	DurationDays int     `json:"duration_days"`
-	MaxDevices  int      `json:"max_devices"`
-	SiteGroups  []string `json:"site_groups"`
-	Enabled     bool     `json:"enabled"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	PriceCents   int      `json:"price_cents"`
+	DurationDays int      `json:"duration_days"`
+	MaxDevices   int      `json:"max_devices"`
+	SiteGroups   []string `json:"site_groups"`
+	Enabled      bool     `json:"enabled"`
 }
 
 type Device struct {
-	DeviceID       string `json:"device_id"`
-	Status         string `json:"status"`
-	CreatedAt      int64  `json:"created_at"`
-	PlanID         string `json:"plan_id,omitempty"`
-	PlanName       string `json:"plan_name,omitempty"`
-	ExpireAt       int64  `json:"expire_at,omitempty"`
-	LastCode       string `json:"last_code,omitempty"`
-	Phone          string `json:"phone,omitempty"`
-	AllowRebind    bool   `json:"allow_rebind"`
-	LiveSourceID   string `json:"live_source_id,omitempty"`
-	LiveSourceName string `json:"live_source_name,omitempty"`
+	DeviceID        string   `json:"device_id"`
+	Status          string   `json:"status"`
+	CreatedAt       int64    `json:"created_at"`
+	PlanID          string   `json:"plan_id,omitempty"`
+	PlanName        string   `json:"plan_name,omitempty"`
+	ExpireAt        int64    `json:"expire_at,omitempty"`
+	LastCode        string   `json:"last_code,omitempty"`
+	Phone           string   `json:"phone,omitempty"`
+	AllowRebind     bool     `json:"allow_rebind"`
+	LiveSourceID    string   `json:"live_source_id,omitempty"`
+	LiveSourceName  string   `json:"live_source_name,omitempty"`
+	LiveSourceIDs   []string `json:"live_source_ids"`
+	LiveSourceNames []string `json:"live_source_names"`
 }
 
 type Subscription struct {
@@ -103,6 +106,7 @@ type LiveSource struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	URL     string `json:"url"`
+	Pic     string `json:"pic"`
 	Sort    int    `json:"sort"`
 	Enabled bool   `json:"enabled"`
 }
@@ -118,11 +122,11 @@ type AppVersion struct {
 }
 
 type Stats struct {
-	TotalDevices      int `json:"total_devices"`
-	ActiveSubs        int `json:"active_subscriptions"`
-	ExpiringSoon      int `json:"expiring_soon"`
-	CodesUnused       int `json:"codes_unused"`
-	CodesUsed         int `json:"codes_used"`
+	TotalDevices int `json:"total_devices"`
+	ActiveSubs   int `json:"active_subscriptions"`
+	ExpiringSoon int `json:"expiring_soon"`
+	CodesUnused  int `json:"codes_unused"`
+	CodesUsed    int `json:"codes_used"`
 }
 
 type Store struct {
@@ -130,11 +134,20 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	journalMode := strings.ToUpper(strings.TrimSpace(os.Getenv("SUB_SQLITE_JOURNAL")))
+	switch journalMode {
+	case "":
+		journalMode = "DELETE"
+	case "DELETE", "TRUNCATE", "PERSIST", "WAL":
+	default:
+		return nil, fmt.Errorf("invalid SUB_SQLITE_JOURNAL %q", journalMode)
+	}
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(" + journalMode + ")"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;`); err != nil {
+	if _, err := db.Exec(`PRAGMA journal_mode=` + journalMode + `;`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -254,9 +267,16 @@ CREATE TABLE IF NOT EXISTS live_sources (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   url TEXT NOT NULL,
+  pic TEXT NOT NULL DEFAULT '',
   sort INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS device_live_sources (
+  device_id TEXT NOT NULL,
+  live_source_id TEXT NOT NULL,
+  PRIMARY KEY (device_id, live_source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_device_live_sources_device ON device_live_sources(device_id);
 CREATE TABLE IF NOT EXISTS app_versions (
   id INTEGER PRIMARY KEY,
   version_code INTEGER NOT NULL DEFAULT 0,
@@ -280,6 +300,11 @@ CREATE TABLE IF NOT EXISTS app_versions (
 		_, _ = db.Exec(`ALTER TABLE devices ADD COLUMN phone TEXT NOT NULL DEFAULT ''`)
 		_, _ = db.Exec(`ALTER TABLE activation_codes ADD COLUMN phone TEXT NOT NULL DEFAULT ''`)
 		_, _ = db.Exec(`ALTER TABLE devices ADD COLUMN allow_rebind INTEGER NOT NULL DEFAULT 0`)
+		// 兼容旧数据：把单一直播源绑定迁移到多源表
+		_, _ = db.Exec(`INSERT OR IGNORE INTO device_live_sources (device_id, live_source_id)
+			SELECT device_id, live_source_id FROM devices WHERE live_source_id <> ''`)
+		// 兼容旧表：直播源图片
+		_, _ = db.Exec(`ALTER TABLE live_sources ADD COLUMN pic TEXT NOT NULL DEFAULT ''`)
 		// 修正历史数据：已使用卡密改过套餐但设备订阅未同步的情况（只执行一次）
 		var planSyncDone int
 		_ = db.QueryRow(`SELECT COUNT(*) FROM settings WHERE key='migration_plan_sync_v1'`).Scan(&planSyncDone)
@@ -405,7 +430,7 @@ func (s *Store) ListPlans() ([]Plan, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Plan
+	out := make([]Plan, 0)
 	for rows.Next() {
 		var p Plan
 		var groups string
@@ -472,7 +497,7 @@ func (s *Store) ListCodes(batchID string, limit int) ([]ActivationCode, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ActivationCode
+	out := make([]ActivationCode, 0)
 	for rows.Next() {
 		var c ActivationCode
 		if err := rows.Scan(&c.Code, &c.PlanID, &c.BatchID, &c.Status, &c.DeviceID, &c.Phone, &c.ActivatedAt, &c.CreatedAt); err != nil {
@@ -606,7 +631,7 @@ func (s *Store) queryDevices(field, keyword string) ([]Device, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Device
+	out := make([]Device, 0)
 	for rows.Next() {
 		var d Device
 		var planID, planName, lastCode, phone, liveSourceID, liveSourceName sql.NullString
@@ -625,11 +650,56 @@ func (s *Store) queryDevices(field, keyword string) ([]Device, error) {
 		d.LiveSourceName = liveSourceName.String
 		out = append(out, d)
 	}
+	mappingRows, err := s.db.Query(
+		`SELECT dls.device_id, l.id, l.name
+		 FROM device_live_sources dls JOIN live_sources l ON l.id = dls.live_source_id
+		 ORDER BY l.sort ASC, l.name ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer mappingRows.Close()
+	mappings := make(map[string][]LiveSource)
+	for mappingRows.Next() {
+		var deviceID string
+		var ls LiveSource
+		if err := mappingRows.Scan(&deviceID, &ls.ID, &ls.Name); err != nil {
+			return nil, err
+		}
+		mappings[deviceID] = append(mappings[deviceID], ls)
+	}
+	if err := mappingRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		sources := mappings[out[i].DeviceID]
+		if len(sources) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(sources))
+		names := make([]string, 0, len(sources))
+		for _, source := range sources {
+			ids = append(ids, source.ID)
+			names = append(names, source.Name)
+		}
+		out[i].LiveSourceIDs = ids
+		out[i].LiveSourceNames = names
+		out[i].LiveSourceID = ids[0]
+		out[i].LiveSourceName = names[0]
+	}
 	return out, rows.Err()
 }
 
-// SetDeviceLiveSource 给设备绑定唯一的直播源，liveSourceID 为空表示解除绑定。
+// SetDeviceLiveSource 兼容旧调用，只绑定一个直播源。
 func (s *Store) SetDeviceLiveSource(deviceID, liveSourceID string) error {
+	var ids []string
+	if strings.TrimSpace(liveSourceID) != "" {
+		ids = []string{liveSourceID}
+	}
+	return s.SetDeviceLiveSources(deviceID, ids)
+}
+
+func (s *Store) SetDeviceLiveSources(deviceID string, liveSourceIDs []string) error {
 	var cnt int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM devices WHERE device_id=?`, deviceID).Scan(&cnt); err != nil {
 		return err
@@ -637,37 +707,77 @@ func (s *Store) SetDeviceLiveSource(deviceID, liveSourceID string) error {
 	if cnt == 0 {
 		return fmt.Errorf("设备不存在: %s", deviceID)
 	}
-	if liveSourceID != "" {
+	ids := make([]string, 0, len(liveSourceIDs))
+	seen := make(map[string]bool)
+	for _, id := range liveSourceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
 		var sourceCnt int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM live_sources WHERE id=? AND enabled=1`, liveSourceID).Scan(&sourceCnt); err != nil {
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM live_sources WHERE id=? AND enabled=1`, id).Scan(&sourceCnt); err != nil {
 			return err
 		}
 		if sourceCnt == 0 {
-			return fmt.Errorf("直播源不存在或已停用: %s", liveSourceID)
+			return fmt.Errorf("直播源不存在或已停用: %s", id)
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM device_live_sources WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`INSERT INTO device_live_sources (device_id, live_source_id) VALUES (?,?)`, deviceID, id); err != nil {
+			return err
 		}
 	}
-	_, err := s.db.Exec(`UPDATE devices SET live_source_id=? WHERE device_id=?`, liveSourceID, deviceID)
-	return err
+	primary := ""
+	if len(ids) > 0 {
+		primary = ids[0]
+	}
+	if _, err := tx.Exec(`UPDATE devices SET live_source_id=? WHERE device_id=?`, primary, deviceID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// DeviceLiveSource 返回设备绑定的直播源，未绑定返回 nil。
-func (s *Store) DeviceLiveSource(deviceID string) (*LiveSource, error) {
-	var ls LiveSource
-	var enabled int
-	err := s.db.QueryRow(
-		`SELECT l.id,l.name,l.url,l.sort,l.enabled
-		 FROM devices d JOIN live_sources l ON l.id = d.live_source_id
-		 WHERE d.device_id=? AND d.live_source_id<>''`,
+func (s *Store) ListDeviceLiveSources(deviceID string) ([]LiveSource, error) {
+	rows, err := s.db.Query(
+		`SELECT l.id,l.name,l.url,l.pic,l.sort,l.enabled
+		 FROM device_live_sources dls JOIN live_sources l ON l.id = dls.live_source_id
+		 WHERE dls.device_id=? ORDER BY l.sort ASC, l.name ASC`,
 		deviceID,
-	).Scan(&ls.ID, &ls.Name, &ls.URL, &ls.Sort, &enabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	)
 	if err != nil {
 		return nil, err
 	}
-	ls.Enabled = enabled == 1
-	return &ls, nil
+	defer rows.Close()
+	out := make([]LiveSource, 0)
+	for rows.Next() {
+		var ls LiveSource
+		var enabled int
+		if err := rows.Scan(&ls.ID, &ls.Name, &ls.URL, &ls.Pic, &ls.Sort, &enabled); err != nil {
+			return nil, err
+		}
+		ls.Enabled = enabled == 1
+		out = append(out, ls)
+	}
+	return out, rows.Err()
+}
+
+// DeviceLiveSource 返回设备绑定的第一个直播源，未绑定返回 nil。
+func (s *Store) DeviceLiveSource(deviceID string) (*LiveSource, error) {
+	list, err := s.ListDeviceLiveSources(deviceID)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
 }
 
 func (s *Store) ExtendSubscription(deviceID string, days int) (int64, error) {
@@ -835,6 +945,9 @@ func (s *Store) DeleteDevice(deviceID string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM subscriptions WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM device_live_sources WHERE device_id=?`, deviceID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM devices WHERE device_id=?`, deviceID); err != nil {
@@ -1183,7 +1296,7 @@ func (s *Store) ListSites() ([]Site, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Site
+	out := make([]Site, 0)
 	for rows.Next() {
 		var site Site
 		var enabled int
@@ -1225,7 +1338,7 @@ func (s *Store) SitesByGroups(groups []string) ([]Site, error) {
 		}
 		return false
 	}
-	var out []Site
+	out := make([]Site, 0)
 	for _, site := range all {
 		if site.Enabled && inGroup(site.Group) {
 			out = append(out, site)
@@ -1261,7 +1374,7 @@ func (s *Store) ListVideos() ([]Video, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Video
+	out := make([]Video, 0)
 	for rows.Next() {
 		var v Video
 		var enabled int
@@ -1282,7 +1395,7 @@ func (s *Store) ListVideoCategories() ([]string, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	out := make([]string, 0)
 	for rows.Next() {
 		var c string
 		if err := rows.Scan(&c); err != nil {
@@ -1298,7 +1411,7 @@ func (s *Store) VideosByCategory(category string) ([]Video, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Video
+	out := make([]Video, 0)
 	for _, v := range all {
 		if v.Enabled && v.Category == category {
 			out = append(out, v)
@@ -1365,7 +1478,7 @@ func (s *Store) ListCategories() ([]Category, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Category
+	out := make([]Category, 0)
 	for rows.Next() {
 		var c Category
 		var enabled int
@@ -1383,7 +1496,7 @@ func (s *Store) ListEnabledCategoryNames(freeOnly bool) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	out := make([]string, 0)
 	for _, c := range all {
 		if c.Enabled && (!freeOnly || c.Access != "member") {
 			out = append(out, c.Name)
@@ -1416,24 +1529,24 @@ func (s *Store) CreateLiveSource(ls LiveSource) error {
 		enabled = 1
 	}
 	_, err := s.db.Exec(
-		`INSERT INTO live_sources (id,name,url,sort,enabled) VALUES (?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, sort=excluded.sort, enabled=excluded.enabled`,
-		ls.ID, ls.Name, ls.URL, ls.Sort, enabled,
+		`INSERT INTO live_sources (id,name,url,pic,sort,enabled) VALUES (?,?,?,?,?,?)
+		 ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, pic=excluded.pic, sort=excluded.sort, enabled=excluded.enabled`,
+		ls.ID, ls.Name, ls.URL, ls.Pic, ls.Sort, enabled,
 	)
 	return err
 }
 
 func (s *Store) ListLiveSources() ([]LiveSource, error) {
-	rows, err := s.db.Query(`SELECT id,name,url,sort,enabled FROM live_sources ORDER BY sort ASC, name ASC`)
+	rows, err := s.db.Query(`SELECT id,name,url,pic,sort,enabled FROM live_sources ORDER BY sort ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []LiveSource
+	out := make([]LiveSource, 0)
 	for rows.Next() {
 		var ls LiveSource
 		var enabled int
-		if err := rows.Scan(&ls.ID, &ls.Name, &ls.URL, &ls.Sort, &enabled); err != nil {
+		if err := rows.Scan(&ls.ID, &ls.Name, &ls.URL, &ls.Pic, &ls.Sort, &enabled); err != nil {
 			return nil, err
 		}
 		ls.Enabled = enabled == 1
@@ -1447,7 +1560,7 @@ func (s *Store) ListEnabledLiveSources() ([]LiveSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []LiveSource
+	out := make([]LiveSource, 0)
 	for _, ls := range all {
 		if ls.Enabled {
 			out = append(out, ls)
@@ -1456,12 +1569,34 @@ func (s *Store) ListEnabledLiveSources() ([]LiveSource, error) {
 	return out, nil
 }
 
+func (s *Store) SetLiveSourceEnabled(id string, enabled bool) error {
+	value := 0
+	if enabled {
+		value = 1
+	}
+	res, err := s.db.Exec(`UPDATE live_sources SET enabled=? WHERE id=?`, value, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("直播源不存在: %s", id)
+	}
+	return nil
+}
+
 func (s *Store) DeleteLiveSource(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM device_live_sources WHERE live_source_id=?`, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE devices SET live_source_id='' WHERE live_source_id=?`, id); err != nil {
 		return err
 	}
@@ -1575,4 +1710,3 @@ func deviceStatusTx(tx *sql.Tx, deviceID string) (string, error) {
 	}
 	return status, err
 }
-
